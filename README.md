@@ -91,7 +91,7 @@ python3 relay/registry.py --port 8770 --token <登记令牌>
 | GET | `/resolve/<device>` | 查某台设备当前端口与在线状态 |
 | GET | `/devices` | 列出全部设备 |
 
-90 秒没有心跳就算离线，状态落在 `registry.json`。
+中继的接口都要请求头 `X-Registry-Token`。90 秒没有心跳就算离线，状态落在 `registry.json`。
 
 ## 安全模型
 

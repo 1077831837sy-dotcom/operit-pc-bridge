@@ -47,9 +47,18 @@ try { $listener.Start() } catch {
 Write-Host "pcbridge agent listening on 127.0.0.1:$Port (exec=$(-not $NoExec))"
 
 while ($true) {
-    $client = $listener.AcceptTcpClient()
-    $stream = $client.GetStream()
-    $stream.ReadTimeout = 15000
+    try {
+        $client = $listener.AcceptTcpClient()
+    } catch {
+        # 客户端连上就断（RST）时 Accept 会抛异常，不能让它把整个服务带走
+        Add-Content -LiteralPath "$env:TEMP\pcbridge.log" -Value "$(Get-Date -Format o) accept error: $($_.Exception.Message)"
+        Start-Sleep -Milliseconds 100
+        continue
+    }
+    try {
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = 15000
+    } catch { try { $client.Close() } catch {}; continue }
     try {
         $ms = New-Object System.IO.MemoryStream
         $buf = New-Object byte[] 8192

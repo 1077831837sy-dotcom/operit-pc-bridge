@@ -7,8 +7,16 @@ param(
     [Parameter(Mandatory = $true)][string]$Relay,
     [int]$Port = 9101,
     [int]$LocalPort = 8765,
-    [string]$SshKey = "$env:USERPROFILE\.ssh\id_ed25519"
+    [string]$SshKey = ""
 )
+
+# 不指定就用默认 ssh 行为；这里只是顺手挑一把存在的私钥。
+if (-not $SshKey) {
+    foreach ($n in @("id_ed25519", "id_vps", "id_rsa")) {
+        $p = "$env:USERPROFILE\.ssh\$n"
+        if (Test-Path $p) { $SshKey = $p; break }
+    }
+}
 
 # 中继侧需要 GatewayPorts clientspecified 才能只绑回环以外的地址；这里只绑回环，更安全。
 $remote = "127.0.0.1:${Port}:127.0.0.1:${LocalPort}"
