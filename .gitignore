@@ -1,0 +1,21 @@
+# 运行时产物
+registry.json
+registry.json.tmp
+*.log
+
+# 本地配置与密钥
+.env
+*.token
+device_token.txt
+id_ed25519
+id_rsa
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 系统
+.DS_Store
+Thumbs.db
