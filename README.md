@@ -28,20 +28,22 @@
 ## 快速开始
 
 三步：电脑端起 agent、建反向隧道、中继登记。
-
 ### 1. 电脑端起 agent
 
-需要 Python 3.8+，无第三方依赖。
+两个版本，功能一样，选一个跑：
+
+**Windows（推荐，不用装任何东西）**
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File agent\agent.ps1 -Port 8765 -Token <你的设备令牌>
+```
+
+**跨平台（需要 Python 3.8+，无第三方依赖）**
 
 ```bash
 python3 agent/agent.py --port 8765 --token <你的设备令牌>
 ```
 
-Windows 上等同：
-
-```powershell
-python agent\agent.py --port 8765 --token <你的设备令牌>
-```
 
 默认只绑 `127.0.0.1`，加 `--no-exec` 可以关掉命令执行接口，只留截屏和文件读写。
 

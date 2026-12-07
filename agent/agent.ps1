@@ -1,0 +1,184 @@
+# operit-pc-bridge / agent.ps1
+# Windows 原生版 agent，不依赖 Python。PowerShell 5.1 起可用，普通用户权限。
+# 只监听回环地址，外部无法直接访问，必须经反向隧道。
+# 用 TcpListener 自己解析 HTTP，避开 HttpListener 的 URLACL 与 Host 校验限制。
+
+param(
+    [int]$Port = 8765,
+    [string]$Token = "",
+    [switch]$NoExec
+)
+
+$ErrorActionPreference = "Continue"
+
+function Get-Screenshot {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+    $ms = New-Object System.IO.MemoryStream
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+    $g.Dispose(); $bmp.Dispose()
+    $b64 = [Convert]::ToBase64String($ms.ToArray())
+    $ms.Dispose()
+    return $b64
+}
+
+function Send-Resp {
+    param($Stream, $Text, [int]$Code = 200)
+    $payload = [System.Text.Encoding]::UTF8.GetBytes($Text)
+    $reason = switch ($Code) { 200 { "OK" } 400 { "Bad Request" } 401 { "Unauthorized" } 403 { "Forbidden" } 404 { "Not Found" } 500 { "Internal Server Error" } default { "OK" } }
+    $head = "HTTP/1.1 $Code $reason`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($payload.Length)`r`nConnection: close`r`n`r`n"
+    $hb = [System.Text.Encoding]::ASCII.GetBytes($head)
+    $Stream.Write($hb, 0, $hb.Length)
+    $Stream.Write($payload, 0, $payload.Length)
+    $Stream.Flush()
+}
+
+function Json { param($Obj) return ($Obj | ConvertTo-Json -Depth 6 -Compress) }
+
+$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
+try { $listener.Start() } catch {
+    Write-Host "FATAL: cannot bind 127.0.0.1:$Port - $_"
+    exit 1
+}
+Write-Host "pcbridge agent listening on 127.0.0.1:$Port (exec=$(-not $NoExec))"
+
+while ($true) {
+    $client = $listener.AcceptTcpClient()
+    $stream = $client.GetStream()
+    $stream.ReadTimeout = 15000
+    try {
+        $ms = New-Object System.IO.MemoryStream
+        $buf = New-Object byte[] 8192
+        $headerEnd = -1
+        while ($true) {
+            $n = $stream.Read($buf, 0, $buf.Length)
+            if ($n -le 0) { break }
+            $ms.Write($buf, 0, $n)
+            $arr = $ms.ToArray()
+            for ($i = 0; $i -le $arr.Length - 4; $i++) {
+                if ($arr[$i] -eq 13 -and $arr[$i + 1] -eq 10 -and $arr[$i + 2] -eq 13 -and $arr[$i + 3] -eq 10) { $headerEnd = $i; break }
+            }
+            if ($headerEnd -ge 0) { break }
+            if ($arr.Length -gt 65536) { break }
+        }
+        if ($headerEnd -lt 0) { $client.Close(); continue }
+
+        $all = $ms.ToArray()
+        $headText = [System.Text.Encoding]::UTF8.GetString($all, 0, $headerEnd)
+        $lines = $headText -split "`r`n"
+        $parts = $lines[0] -split " "
+        $method = $parts[0]
+        $target = $parts[1]
+
+        $contentLength = 0
+        foreach ($l in $lines[1..($lines.Length - 1)]) {
+            if ($l -match '^(?i)Content-Length:\s*(\d+)') { $contentLength = [int]$Matches[1] }
+        }
+
+        $bodyStart = $headerEnd + 4
+        while (($all.Length - $bodyStart) -lt $contentLength) {
+            $n = $stream.Read($buf, 0, $buf.Length)
+            if ($n -le 0) { break }
+            $ms.Write($buf, 0, $n)
+            $all = $ms.ToArray()
+        }
+        $bodyText = ""
+        if ($contentLength -gt 0 -and $all.Length -gt $bodyStart) {
+            $take = [Math]::Min($contentLength, $all.Length - $bodyStart)
+            $bodyText = [System.Text.Encoding]::UTF8.GetString($all, $bodyStart, $take)
+        }
+        $ms.Dispose()
+
+        $qIdx = $target.IndexOf("?")
+        if ($qIdx -ge 0) { $path = $target.Substring(0, $qIdx); $query = $target.Substring($qIdx + 1) } else { $path = $target; $query = "" }
+        $headers = @{}
+        foreach ($l in $lines[1..($lines.Length - 1)]) {
+            $c = $l.IndexOf(":")
+            if ($c -gt 0) { $headers[$l.Substring(0, $c).Trim().ToLower()] = $l.Substring($c + 1).Trim() }
+        }
+
+        $body = $null
+        if (-not [string]::IsNullOrWhiteSpace($bodyText)) {
+            try { $body = $bodyText | ConvertFrom-Json } catch { $body = $null }
+        }
+
+        if ($path -eq "/health") {
+            Send-Resp $stream (Json @{ ok = $true; agent = "pcbridge-ps"; exec = (-not $NoExec) })
+            $client.Close(); continue
+        }
+        if (-not [string]::IsNullOrEmpty($Token) -and $headers["x-device-token"] -ne $Token) {
+            Send-Resp $stream (Json @{ error = "unauthorized" }) 401
+            $client.Close(); continue
+        }
+
+        switch ($path) {
+            "/info" {
+                Send-Resp $stream (Json @{
+                    hostname = $env:COMPUTERNAME
+                    system   = "Windows"
+                    release  = [System.Environment]::OSVersion.VersionString
+                    machine  = $env:PROCESSOR_ARCHITECTURE
+                    user     = $env:USERNAME
+                    cwd      = (Get-Location).Path
+                    pid      = $PID
+                })
+            }
+            "/screenshot" {
+                try { Send-Resp $stream (Json @{ image = (Get-Screenshot); format = "png" }) }
+                catch { Send-Resp $stream (Json @{ error = "screenshot failed: $($_.Exception.Message)" }) 500 }
+            }
+            "/exec" {
+                if ($NoExec) { Send-Resp $stream (Json @{ error = "exec disabled" }) 403 }
+                elseif (-not $body -or -not $body.cmd) { Send-Resp $stream (Json @{ error = "missing cmd" }) 400 }
+                else {
+                    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                    $out = & powershell -NoProfile -NonInteractive -Command $body.cmd 2>&1 | Out-String
+                    $code = $LASTEXITCODE; if ($null -eq $code) { $code = 0 }
+                    $sw.Stop()
+                    if ($out.Length -gt 1048576) { $out = $out.Substring(0, 1048576) }
+                    Send-Resp $stream (Json @{ exit = $code; stdout = $out; ms = [int]$sw.ElapsedMilliseconds })
+                }
+            }
+            "/ls" {
+                $p = "."
+                if ($query -match '(?i)(?:^|&)path=([^&]*)') { $p = [System.Uri]::UnescapeDataString($Matches[1]) }
+                try {
+                    $items = @(Get-ChildItem -LiteralPath $p -ErrorAction Stop | Select-Object -First 500 | ForEach-Object {
+                        @{ name = $_.Name; dir = $_.PSIsContainer; size = $(if ($_.PSIsContainer) { 0 } else { $_.Length }); mtime = $_.LastWriteTimeUtc.ToString("o") }
+                    })
+                    Send-Resp $stream (Json @{ path = $p; items = $items })
+                } catch { Send-Resp $stream (Json @{ error = $_.Exception.Message }) 500 }
+            }
+            "/read" {
+                if (-not $body -or -not $body.path) { Send-Resp $stream (Json @{ error = "missing path" }) 400 }
+                else {
+                    try {
+                        $c = Get-Content -LiteralPath $body.path -Raw -Encoding UTF8 -ErrorAction Stop
+                        if ($c.Length -gt 1048576) { $c = $c.Substring(0, 1048576) }
+                        Send-Resp $stream (Json @{ path = $body.path; content = $c })
+                    } catch { Send-Resp $stream (Json @{ error = $_.Exception.Message }) 500 }
+                }
+            }
+            "/write" {
+                if (-not $body -or -not $body.path) { Send-Resp $stream (Json @{ error = "missing path" }) 400 }
+                else {
+                    try {
+                        $dir = Split-Path -Parent $body.path
+                        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+                        [System.IO.File]::WriteAllText($body.path, [string]$body.content, (New-Object System.Text.UTF8Encoding($false)))
+                        Send-Resp $stream (Json @{ ok = $true; path = $body.path })
+                    } catch { Send-Resp $stream (Json @{ error = $_.Exception.Message }) 500 }
+                }
+            }
+            default { Send-Resp $stream (Json @{ error = "not found" }) 404 }
+        }
+    } catch {
+        try { Send-Resp $stream (Json @{ error = "$($_.Exception.Message)" }) 500 } catch {}
+    } finally {
+        try { $client.Close() } catch {}
+    }
+}
