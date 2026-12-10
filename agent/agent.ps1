@@ -7,7 +7,8 @@ param(
     [int]$Port = 8765,
     [string]$Token = "",
     [string]$Bind = "127.0.0.1",
-    [switch]$NoExec
+    [switch]$NoExec,
+    [string]$LogFile = ""
 )
 
 # 令牌来源优先级：-Token 参数 > 环境变量 PCBRIDGE_TOKEN > 令牌文件
@@ -22,6 +23,26 @@ if ([string]::IsNullOrEmpty($Token)) {
 }
 
 $ErrorActionPreference = "Continue"
+if ([string]::IsNullOrEmpty($LogFile)) {
+    $LogFile = Join-Path (Join-Path $env:LOCALAPPDATA "pcbridge") "agent.log"
+}
+$script:LogPath = $null
+try {
+    $logDir = Split-Path -Parent $LogFile
+    if ($logDir -and -not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+    $script:LogPath = $LogFile
+} catch { }
+function Write-Log {
+    param([string]$Line)
+    if (-not $script:LogPath) { return }
+    try {
+        if ((Test-Path -LiteralPath $script:LogPath) -and ((Get-Item -LiteralPath $script:LogPath).Length -gt 5242880)) {
+            Move-Item -LiteralPath $script:LogPath -Destination ($script:LogPath + ".1") -Force
+        }
+        Add-Content -LiteralPath $script:LogPath -Value ("{0} {1}" -f (Get-Date -Format "yyyy-MM-ddTHH:mm:ssK"), $Line) -Encoding UTF8
+    } catch { }
+}
+$script:LastCode = 0
 $Version = "2.0.0"
 $StartTime = Get-Date
 
@@ -64,6 +85,7 @@ function Send-Resp {
     $Stream.Write($hb, 0, $hb.Length)
     $Stream.Write($payload, 0, $payload.Length)
     $Stream.Flush()
+    $script:LastCode = $Code
 }
 
 function Json { param($Obj) return ($Obj | ConvertTo-Json -Depth 6 -Compress) }
@@ -74,13 +96,18 @@ try { $listener.Start() } catch {
     exit 1
 }
 Write-Host "pcbridge agent $Version listening on ${Bind}:$Port (exec=$(-not $NoExec))"
+Write-Log ("listen {0}:{1} pid={2} exec={3} log={4}" -f $Bind, $Port, $PID, (-not $NoExec), $script:LogPath)
 
 while ($true) {
+    $reqStart = Get-Date
+    $method = $null
+    $target = "-"
+    $script:LastCode = 0
     try {
         $client = $listener.AcceptTcpClient()
     } catch {
         # 客户端连上就断（RST）时 Accept 会抛异常，不能让它把整个服务带走
-        Add-Content -LiteralPath "$env:TEMP\pcbridge.log" -Value "$(Get-Date -Format o) accept error: $($_.Exception.Message)"
+        Write-Log ("accept error: {0}" -f $_.Exception.Message)
         Start-Sleep -Milliseconds 100
         continue
     }
@@ -219,6 +246,10 @@ while ($true) {
     } catch {
         try { Send-Resp $stream (Json @{ error = "$($_.Exception.Message)" }) 500 } catch {}
     } finally {
+        if ($null -ne $method) {
+            $ms = [int]((Get-Date) - $reqStart).TotalMilliseconds
+            Write-Log ("{0} {1} -> {2} {3}ms" -f $method, $target, $script:LastCode, $ms)
+        }
         try { $client.Close() } catch {}
     }
 }

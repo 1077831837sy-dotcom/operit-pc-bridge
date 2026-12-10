@@ -107,7 +107,7 @@ python3 relay/registry.py --port 8770 --token <登记令牌>
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/health` | 版本、设备数、TTL |
+| GET | `/health` | 版本、设备数、TTL（免鉴权，方便存活探测） |
 | POST | `/register` | 心跳登记 `device / port / agent_port / addresses[] / version / note` |
 | POST | `/unregister` | 主动下线 |
 | GET | `/resolve/<device>` | 返回候选链与在线状态 |
@@ -130,7 +130,9 @@ python3 relay/registry.py --port 8770 --token <登记令牌>
 }
 ```
 
-中继接口都要 `X-Registry-Token`。90 秒没心跳算离线，状态落 `registry.json`。
+除 `/health` 外都要 `X-Registry-Token`。90 秒没心跳算离线，状态落 `registry.json`。
+
+默认限速写 60 次/分、读 240 次/分，按来源 IP 分桶，超了返回 429 带 `retry_after`。要跨公网直连就加 `--tls-cert` / `--tls-key`，登记表自己起 HTTPS，再加 `--tls-ca` 则强制客户端证书；开了 TLS 之后候选链里的中继地址自动变成 `https://`。
 
 ### 4. 开机自启（Windows）
 
@@ -164,12 +166,42 @@ python3 relay/registry.py --port 8770 --token <登记令牌>
 
 ## 已知限制
 
-- 中继转发是纯字节搬运，不做加密；跨公网部署请自带 TLS 或 SSH 隧道。
+- 中继转发本身还是纯字节搬运；登记表已内置 TLS（`--tls-cert` / `--tls-key`），SSH 隧道那段靠 sshd 的加密。
 - 直连候选只有 agent 真的绑到那个网卡上才通，绑回环时客户端会退到中继。
 - 截屏在无图形会话的环境（纯 SSH、无桌面）下会失败，这是系统限制。
 - Windows 用 `scripts/install-autostart.ps1` 装自启（见上）；macOS 需要授权「辅助功能」和「屏幕录制」。
 - mDNS 广播与 UDP 打洞还没做，2.0 走的是「地址自报 + 候选链 + 中继兜底」这条最稳的路。
 
-## 许可证
+## 文档
+- [快速开始](docs/quickstart.md)
+- [接口说明](docs/api.md)
+- [部署](docs/deploy.md)
+- [排障](docs/troubleshooting.md)
 
+## 客户端 SDK
+Python 客户端只用标准库，按候选链逐个试，连不上就换下一个：
+
+```python
+from pcbridge_client import PCBridge
+
+pc = PCBridge(device="home-pc", registry="http://1.2.3.4:8770")
+pc.info()
+pc.exec("whoami")
+```
+
+文件在 [sdk/python/pcbridge_client.py](sdk/python/pcbridge_client.py)。令牌顺序：构造参数 > 环境变量 > `~/.pcbridge-token`。
+
+## 测试
+不用装任何依赖：
+
+```bash
+python3 tests/test_registry.py   # 登记表：鉴权、候选链排序、TTL、限速
+python3 tests/test_sdk.py        # 客户端：候选链回退、令牌、错误码
+bash tests/test_tunnel.sh        # 隧道脚本：转发参数、中继回退、心跳登记
+```
+
+## 日志
+agent 默认写 `agent/agent.log`，2 MB 滚动，留 3 份。`--log-file ""` 只打 stderr，`--log-level debug` 看握手与请求细节。
+
+## 许可证
 MIT

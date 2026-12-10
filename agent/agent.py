@@ -19,6 +19,7 @@
 import argparse
 import base64
 import json
+import logging
 import os
 import platform
 import socket
@@ -26,15 +27,38 @@ import subprocess
 import sys
 import tempfile
 import time
+from logging.handlers import RotatingFileHandler
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = "2.0.0"
+LOG = logging.getLogger("pcbridge")
 TOKEN = ""
 MAX_OUTPUT = 1 << 20  # 1MB，超过就截断，防止把手机端撑爆
 MAX_TIMEOUT = 600
 ALLOW_EXEC = True
 SHELL = None
 START_TS = int(time.time())
+
+
+def setup_logging(path, level="info", max_bytes=2 << 20, backups=3):
+    LOG.setLevel(getattr(logging, str(level).upper(), logging.INFO))
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%dT%H:%M:%S%z")
+    if not LOG.handlers:
+        handler = None
+        if path:
+            try:
+                d = os.path.dirname(os.path.abspath(path))
+                if d:
+                    os.makedirs(d, exist_ok=True)
+                handler = RotatingFileHandler(path, maxBytes=max_bytes, backupCount=backups, encoding="utf-8")
+            except Exception as e:  # noqa: BLE001
+                print("log file unusable (%s), falling back to stderr" % e, file=sys.stderr)
+        if handler is None:
+            handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(fmt)
+        LOG.addHandler(handler)
+    LOG.propagate = False
+    return LOG
 
 
 def default_shell():
@@ -215,6 +239,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
+        dur = int((time.time() - getattr(self, "_t0", time.time())) * 1000)
+        LOG.info(
+            "%s %s %s -> %d %dms %dB",
+            self.command or "-",
+            self.path or "-",
+            getattr(self, "client_address", ("-",))[0],
+            code,
+            dur,
+            len(body),
+        )
 
     def _authed(self):
         if self.headers.get("X-Device-Token") == TOKEN:
@@ -233,6 +267,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):  # noqa: N802
+        self._t0 = time.time()
         raw_path = self.path
         path = raw_path.split("?")[0]
         if path == "/health":
@@ -268,6 +303,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):  # noqa: N802
+        self._t0 = time.time()
         if not self._authed():
             return
         path = self.path.split("?")[0]
@@ -346,6 +382,14 @@ def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--no-exec", action="store_true", help="只允许文件与截屏")
+    ap.add_argument(
+        "--log-file",
+        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent.log"),
+        help="日志文件，传空串则只输出到 stderr",
+    )
+    ap.add_argument("--log-level", default=os.environ.get("PCBRIDGE_LOG_LEVEL", "info"))
+    ap.add_argument("--log-max-bytes", type=int, default=2 << 20)
+    ap.add_argument("--log-backups", type=int, default=3)
     args = ap.parse_args()
 
     if not args.token:
@@ -355,6 +399,7 @@ def main():
         print("缺少 token。用 --token、环境变量 PCBRIDGE_TOKEN 或 ~/.pcbridge-token 指定。", file=sys.stderr)
         sys.exit(2)
 
+    setup_logging(args.log_file, args.log_level, args.log_max_bytes, args.log_backups)
     TOKEN = args.token
     ALLOW_EXEC = not args.no_exec
     SHELL = default_shell()
@@ -364,13 +409,21 @@ def main():
         "pcbridge agent %s listening on %s:%d exec=%s"
         % (VERSION, args.host, args.port, ALLOW_EXEC)
     )
+    LOG.info(
+        "pcbridge agent %s listening on %s:%d exec=%s pid=%d",
+        VERSION,
+        args.host,
+        args.port,
+        ALLOW_EXEC,
+        os.getpid(),
+    )
     addrs = ", ".join("%s(%s)" % (a["ip"], a["kind"]) for a in local_addresses())
     if addrs:
         print("local addresses: %s" % addrs)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        pass
+        LOG.info("shutdown")
 
 
 if __name__ == "__main__":
