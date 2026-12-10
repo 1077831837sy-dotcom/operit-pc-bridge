@@ -1,0 +1,20 @@
+{
+  "name": "pcbridge-client",
+  "version": "1.0.0",
+  "description": "operit-pc-bridge 客户端，零依赖，Node 18+",
+  "main": "pcbridge.js",
+  "files": [
+    "pcbridge.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "pcbridge",
+    "operit",
+    "remote-shell",
+    "reverse-tunnel"
+  ],
+  "license": "MIT"
+}

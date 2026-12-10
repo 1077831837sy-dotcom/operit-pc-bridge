@@ -189,7 +189,14 @@ pc.info()
 pc.exec("whoami")
 ```
 
-文件在 [sdk/python/pcbridge_client.py](sdk/python/pcbridge_client.py)。令牌顺序：构造参数 > 环境变量 > `~/.pcbridge-token`。
+Python 版在 [sdk/python/pcbridge_client.py](sdk/python/pcbridge_client.py)。
+Node 18+ 用 [sdk/js/pcbridge.js](sdk/js/pcbridge.js)，零依赖，方法同名：
+```js
+const { PCBridge } = require('pcbridge-client');
+const pc = new PCBridge({ device: "home-pc", registry: "http://1.2.3.4:8770" });
+await pc.exec("whoami");
+```
+令牌顺序两边一致：构造参数 > 环境变量 > `~/.pcbridge-token`。
 
 ## 测试
 不用装任何依赖：
@@ -198,6 +205,7 @@ pc.exec("whoami")
 python3 tests/test_registry.py   # 登记表：鉴权、候选链排序、TTL、限速
 python3 tests/test_sdk.py        # 客户端：候选链回退、令牌、错误码
 bash tests/test_tunnel.sh        # 隧道脚本：转发参数、中继回退、心跳登记
+node tests/test_sdk_js.mjs       # JS 客户端：候选链回退、令牌、超时归类
 ```
 
 ## 日志

@@ -17,8 +17,6 @@ import urllib.error
 import urllib.request
 
 DEFAULT_TIMEOUT = 8
-_TRY_NEXT = ("timed out", "Connection refused", "Name or service not known",
-             "Network is unreachable", "No route to host", "Connection reset")
 
 
 class PCBridgeError(Exception):
