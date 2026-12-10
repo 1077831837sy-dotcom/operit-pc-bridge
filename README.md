@@ -30,14 +30,31 @@
 **Windows（不装任何东西，PowerShell 5.1 起）**
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File agent\agent.ps1 -Port 8765 -Token <设备令牌>
+powershell -NoProfile -ExecutionPolicy Bypass -File agent\agent.ps1 -Port 8765
 ```
 
 **跨平台（Python 3.8+，无第三方依赖）**
 
 ```bash
-python3 agent/agent.py --port 8765 --token <设备令牌>
+python3 agent/agent.py --port 8765
 ```
+
+令牌不需要写进命令行。取令牌的顺序是：`-Token` / `--token` 参数 → 环境变量 `PCBRIDGE_TOKEN` → 令牌文件（默认 `%USERPROFILE%\.pcbridge-token`，可用 `PCBRIDGE_TOKEN_FILE` 改路径）。命令行传令牌在 Windows 上会被 `Get-CimInstance Win32_Process` 直接看到，能用文件就别用参数。
+
+生成一个令牌：
+
+```powershell
+# PowerShell
+$b = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+[BitConverter]::ToString($b).Replace('-','').ToLower() | Set-Content "$env:USERPROFILE\.pcbridge-token" -NoNewline -Encoding utf8
+```
+
+```bash
+# bash
+openssl rand -hex 24 > ~/.pcbridge-token
+```
+
+`tunnel.ps1` / `tunnel.sh` 用同一套规则读设备令牌，登记令牌则读 `%USERPROFILE%\.pcbridge-registry-token`（或 `PCBRIDGE_REGISTRY_TOKEN`）。
 
 想走直连，把监听地址放开：
 
@@ -115,6 +132,28 @@ python3 relay/registry.py --port 8770 --token <登记令牌>
 
 中继接口都要 `X-Registry-Token`。90 秒没心跳算离线，状态落 `registry.json`。
 
+### 4. 开机自启（Windows）
+
+```powershell
+# 默认：放一个启动文件夹快捷方式，普通用户权限即可
+.\scripts\install-autostart.ps1
+
+# 计划任务模式：要管理员，进程被杀后 1 分钟自动重启
+.\scripts\install-autostart.ps1 -UseTask
+
+# 连隧道一起装，装完立刻启动
+.\scripts\install-autostart.ps1 -Relay "root@1.2.3.4" -Start
+
+# 卸载
+.\scripts\install-autostart.ps1 -Uninstall
+```
+
+第一次运行会生成 48 位十六进制令牌写到 `%USERPROFILE%\.pcbridge-token`，已存在就不动。想走隧道再额外放一个 `%USERPROFILE%\.pcbridge-registry-token` 放登记令牌。
+
+`-UseTask` 里的自动重启只对进程崩溃有效；手动 `Stop-Process` 之后要等下一次登录。
+
+注意别在 SSH 会话里用 `Start-Process` 拉 agent，SSH 一断进程就被回收，看起来像“agent 自己死了”。真要远端拉起，用 `schtasks /run` 或 `Register-ScheduledTask`。
+
 ## 安全模型
 
 - **默认不开公网**：agent 绑回环，外面碰不到，只能经隧道。
@@ -128,7 +167,7 @@ python3 relay/registry.py --port 8770 --token <登记令牌>
 - 中继转发是纯字节搬运，不做加密；跨公网部署请自带 TLS 或 SSH 隧道。
 - 直连候选只有 agent 真的绑到那个网卡上才通，绑回环时客户端会退到中继。
 - 截屏在无图形会话的环境（纯 SSH、无桌面）下会失败，这是系统限制。
-- Windows 建议注册成计划任务开机自启；macOS 需要授权「辅助功能」和「屏幕录制」。
+- Windows 用 `scripts/install-autostart.ps1` 装自启（见上）；macOS 需要授权「辅助功能」和「屏幕录制」。
 - mDNS 广播与 UDP 打洞还没做，2.0 走的是「地址自报 + 候选链 + 中继兜底」这条最稳的路。
 
 ## 许可证

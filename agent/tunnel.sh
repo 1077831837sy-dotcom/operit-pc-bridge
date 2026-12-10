@@ -10,6 +10,8 @@
 #   PCBRIDGE_TOKEN        设备令牌，用来向本机 agent 查地址（可不填）
 #   REGISTRY_URL          中继上的登记服务，默认 http://127.0.0.1:8770
 #   REGISTRY_TOKEN        登记令牌
+#   PCBRIDGE_TOKEN_FILE   令牌文件路径，默认 ~/.pcbridge-token
+#   PCBRIDGE_REGISTRY_TOKEN_FILE 登记令牌文件，默认 ~/.pcbridge-registry-token
 #   HEARTBEAT=30          心跳间隔秒数
 set -u
 
@@ -21,6 +23,14 @@ DEVICE="${PCBRIDGE_DEVICE:-$(hostname)}"
 REGISTRY_URL="${REGISTRY_URL:-http://127.0.0.1:8770}"
 REGISTRY_TOKEN="${REGISTRY_TOKEN:-}"
 AGENT_TOKEN="${PCBRIDGE_TOKEN:-}"
+
+# 令牌来源：环境变量 > 令牌文件
+read_token() {
+  if [ -n "$1" ]; then printf '%s' "$1"; return; fi
+  [ -f "$2" ] && tr -d '\r\n' < "$2"
+}
+AGENT_TOKEN=$(read_token "$AGENT_TOKEN" "${PCBRIDGE_TOKEN_FILE:-$HOME/.pcbridge-token}")
+REGISTRY_TOKEN=$(read_token "$REGISTRY_TOKEN" "${PCBRIDGE_REGISTRY_TOKEN_FILE:-$HOME/.pcbridge-registry-token}")
 HEARTBEAT="${HEARTBEAT:-30}"
 KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519}"
 

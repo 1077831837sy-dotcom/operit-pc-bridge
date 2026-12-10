@@ -30,6 +30,21 @@ if (-not $SshKey) {
 }
 if (-not $Device) { $Device = $env:COMPUTERNAME }
 
+# 令牌来源：参数 > 环境变量 > 令牌文件（默认 %USERPROFILE%\.pcbridge-token）
+function Resolve-Token([string]$value, [string]$envName, [string]$fileName) {
+    if (-not [string]::IsNullOrEmpty($value)) { return $value }
+    $fromEnv = [Environment]::GetEnvironmentVariable($envName)
+    if (-not [string]::IsNullOrEmpty($fromEnv)) { return $fromEnv }
+    $file = $env:PCBRIDGE_TOKEN_FILE
+    if ([string]::IsNullOrEmpty($file)) { $file = Join-Path $env:USERPROFILE $fileName }
+    if (Test-Path $file) {
+        try { return (Get-Content -Path $file -Raw -ErrorAction Stop).Trim() } catch { }
+    }
+    return ""
+}
+$AgentToken = Resolve-Token $AgentToken "PCBRIDGE_TOKEN" ".pcbridge-token"
+$RegistryToken = Resolve-Token $RegistryToken "PCBRIDGE_REGISTRY_TOKEN" ".pcbridge-registry-token"
+
 $targets = $Relay -split ','
 
 function Get-Addresses {

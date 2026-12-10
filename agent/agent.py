@@ -330,6 +330,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
 
+def _load_token_file():
+    path = os.environ.get("PCBRIDGE_TOKEN_FILE") or os.path.join(os.path.expanduser("~"), ".pcbridge-token")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
 def main():
     global TOKEN, ALLOW_EXEC, SHELL
     ap = argparse.ArgumentParser()
@@ -340,7 +349,10 @@ def main():
     args = ap.parse_args()
 
     if not args.token:
-        print("缺少 token。用 --token 或环境变量 PCBRIDGE_TOKEN 指定。", file=sys.stderr)
+        args.token = _load_token_file()
+
+    if not args.token:
+        print("缺少 token。用 --token、环境变量 PCBRIDGE_TOKEN 或 ~/.pcbridge-token 指定。", file=sys.stderr)
         sys.exit(2)
 
     TOKEN = args.token

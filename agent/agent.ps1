@@ -10,6 +10,17 @@ param(
     [switch]$NoExec
 )
 
+# 令牌来源优先级：-Token 参数 > 环境变量 PCBRIDGE_TOKEN > 令牌文件
+# 令牌文件默认 %USERPROFILE%\.pcbridge-token，可用环境变量 PCBRIDGE_TOKEN_FILE 覆盖
+if ([string]::IsNullOrEmpty($Token)) { $Token = $env:PCBRIDGE_TOKEN }
+if ([string]::IsNullOrEmpty($Token)) {
+    $tokenFile = $env:PCBRIDGE_TOKEN_FILE
+    if ([string]::IsNullOrEmpty($tokenFile)) { $tokenFile = Join-Path $env:USERPROFILE ".pcbridge-token" }
+    if (Test-Path $tokenFile) {
+        try { $Token = (Get-Content -Path $tokenFile -Raw -ErrorAction Stop).Trim() } catch { }
+    }
+}
+
 $ErrorActionPreference = "Continue"
 $Version = "2.0.0"
 $StartTime = Get-Date
