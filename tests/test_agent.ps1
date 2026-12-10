@@ -10,18 +10,27 @@ $base = "http://127.0.0.1:$Port"
 $failed = 0
 
 function Try-Url {
-    param($Name, $Url, $Token)
+    param($Name, $Url, $Token, [switch]$ExpectFail)
     try {
         $h = @{}
         if ($Token) { $h["X-Device-Token"] = $Token }
         $r = Invoke-WebRequest -UseBasicParsing -Uri $Url -Headers $h -TimeoutSec 10 -Method GET
         $c = $r.Content
         if ($c.Length -gt 300) { $c = $c.Substring(0, 300) + "...(truncated)" }
-        Write-Host "$Name => $($r.StatusCode) $c"
+        if ($ExpectFail) {
+            Write-Host "$Name => UNEXPECTED OK $($r.StatusCode)"
+            $script:failed++
+        } else {
+            Write-Host "$Name => $($r.StatusCode) $c"
+        }
         return $r.Content
     } catch {
-        Write-Host "$Name => ERR $($_.Exception.Message)"
-        $script:failed++
+        if ($ExpectFail) {
+            Write-Host "$Name => $($_.Exception.Message) (expected)"
+        } else {
+            Write-Host "$Name => ERR $($_.Exception.Message)"
+            $script:failed++
+        }
         return $null
     }
 }
@@ -38,7 +47,7 @@ if ($h) {
     if ($null -ne $j.uptime) { Write-Host "health.uptime => $($j.uptime)" } else { Write-Host "health.uptime => MISSING"; $failed++ }
 }
 
-Try-Url "noauth" "$base/info" $null | Out-Null
+Try-Url "noauth" "$base/info" $null -ExpectFail | Out-Null
 
 $i = Try-Url "info" "$base/info" $Token
 if ($i) {
@@ -52,7 +61,7 @@ if ($i) {
 
 Try-Url "ls" "$base/ls?path=$([uri]::EscapeDataString($env:USERPROFILE))" $Token | Out-Null
 Try-Url "ls-get-no-param" "$base/ls" $Token | Out-Null
-Try-Url "read-missing" "$base/nope" $Token | Out-Null
+Try-Url "read-missing" "$base/nope" $Token -ExpectFail | Out-Null
 
 Write-Host "=== exec ==="
 try {
