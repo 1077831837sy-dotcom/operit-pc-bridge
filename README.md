@@ -201,7 +201,12 @@ bash tests/test_tunnel.sh        # 隧道脚本：转发参数、中继回退、
 ```
 
 ## 日志
-agent 默认写 `agent/agent.log`，2 MB 滚动，留 3 份。`--log-file ""` 只打 stderr，`--log-level debug` 看握手与请求细节。
+两个版本各写各的：
+
+- Python 版：默认 `agent/agent.log`，2 MB 滚动，留 3 份。`--log-file ""` 只打 stderr，`--log-level debug` 看握手与请求细节。
+- PowerShell 版：默认 `%LOCALAPPDATA%\pcbridge\agent.log`，5 MB 滚动，留 1 份。`-LogFile` 换路径，传空串就不写文件。
+
+启动时一行横幅，每个请求一行：`时间 方法 路径 -> 状态码 耗时ms`。
 
 ## 许可证
 MIT
