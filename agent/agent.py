@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """operit-pc-bridge agent
-
-在电脑上跑一个只监听回环地址的小服务，把「读文件 / 写文件 / 执行命令 / 截屏 /
+在本机跑一个只监听回环地址的小服务，把「读文件 / 写文件 / 执行命令 / 截屏 /
 系统信息」这几件事包成 JSON 接口。外面怎么进来由 tunnel 决定，agent 自己不开公网。
 
 只依赖 Python 3 标准库。
 
 用法：
     python agent.py --token <TOKEN> --port 8765
+
+2.0：
+    - /health 带版本和运行时长，手机端可以据此判断对面是不是活的、是不是新版
+    - /info 带本机可用地址（局域网 / Tailscale），给中继登记用，跨网络时先试直连
+    - /ls 支持 GET ?path= ，和 README 写的一致
+    - 设备标识统一用 hostname，IP 变了也不影响寻址
 """
 
 import argparse
@@ -16,16 +21,20 @@ import base64
 import json
 import os
 import platform
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+VERSION = "2.0.0"
 TOKEN = ""
 MAX_OUTPUT = 1 << 20  # 1MB，超过就截断，防止把手机端撑爆
+MAX_TIMEOUT = 600
 ALLOW_EXEC = True
 SHELL = None
+START_TS = int(time.time())
 
 
 def default_shell():
@@ -54,6 +63,49 @@ def run_cmd(cmd, timeout=30, cwd=None):
         return s if len(s) <= MAX_OUTPUT else s[:MAX_OUTPUT] + "\n...[truncated]"
 
     return {"exit": code, "stdout": clip(out), "stderr": clip(err)}
+
+
+def _ip_kind(ip):
+    if ip.startswith("100."):
+        return "tailscale"
+    if ip.startswith("192.168.") or ip.startswith("10."):
+        return "lan"
+    if ip.startswith("172."):
+        try:
+            second = int(ip.split(".")[1])
+        except (IndexError, ValueError):
+            return "other"
+        if 16 <= second <= 31:
+            return "lan"
+    if ip.startswith("169.254."):
+        return "linklocal"
+    return "other"
+
+
+def local_addresses():
+    """本机可被外部访问的 IPv4，Tailscale 地址排前面。"""
+    ips = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ips.add(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+
+    out = []
+    for ip in ips:
+        if ip.startswith("127.") or ip == "0.0.0.0":
+            continue
+        out.append({"ip": ip, "kind": _ip_kind(ip)})
+    order = {"tailscale": 0, "lan": 1, "other": 2, "linklocal": 3}
+    out.sort(key=lambda x: (order.get(x["kind"], 9), x["ip"]))
+    return out
 
 
 def screenshot():
@@ -95,6 +147,8 @@ def screenshot():
 
 def system_info():
     return {
+        "agent": "pcbridge",
+        "version": VERSION,
         "hostname": platform.node(),
         "system": platform.system(),
         "release": platform.release(),
@@ -103,11 +157,46 @@ def system_info():
         "user": os.environ.get("USER") or os.environ.get("USERNAME") or "",
         "cwd": os.getcwd(),
         "time": int(time.time()),
+        "uptime": int(time.time()) - START_TS,
+        "addresses": local_addresses(),
     }
 
 
+def list_dir(fp):
+    if not os.path.isdir(fp):
+        return None
+    items = []
+    for name in sorted(os.listdir(fp))[:500]:
+        full = os.path.join(fp, name)
+        try:
+            st = os.stat(full)
+            items.append(
+                {
+                    "name": name,
+                    "dir": os.path.isdir(full),
+                    "size": st.st_size,
+                    "mtime": int(st.st_mtime),
+                }
+            )
+        except OSError:
+            continue
+    return {"path": os.path.abspath(fp), "items": items}
+
+
+def parse_qs(path):
+    if "?" not in path:
+        return {}
+    out = {}
+    for part in path.split("?", 1)[1].split("&"):
+        if not part:
+            continue
+        k, _, v = part.partition("=")
+        out[k] = v
+    return out
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "pcbridge/0.1"
+    server_version = "pcbridge/" + VERSION
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # 静音，日志交给调用方
@@ -144,9 +233,19 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):  # noqa: N802
-        path = self.path.split("?")[0]
+        raw_path = self.path
+        path = raw_path.split("?")[0]
         if path == "/health":
-            self._send(200, {"ok": True, "agent": "pcbridge", "exec": ALLOW_EXEC})
+            self._send(
+                200,
+                {
+                    "ok": True,
+                    "agent": "pcbridge",
+                    "version": VERSION,
+                    "exec": ALLOW_EXEC,
+                    "uptime": int(time.time()) - START_TS,
+                },
+            )
             return
         if not self._authed():
             return
@@ -158,6 +257,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": "screenshot failed"})
             else:
                 self._send(200, img, ctype="image/png")
+        elif path == "/ls":
+            q = parse_qs(raw_path)
+            res = list_dir(q.get("path") or ".")
+            if res is None:
+                self._send(404, {"error": "no such dir"})
+            else:
+                self._send(200, res)
         else:
             self._send(404, {"error": "not found"})
 
@@ -175,7 +281,11 @@ class Handler(BaseHTTPRequestHandler):
             if not cmd:
                 self._send(400, {"error": "missing cmd"})
                 return
-            timeout = int(body.get("timeout") or 30)
+            try:
+                timeout = int(body.get("timeout") or 30)
+            except (TypeError, ValueError):
+                timeout = 30
+            timeout = max(1, min(timeout, MAX_TIMEOUT))
             cwd = body.get("cwd") or None
             self._send(200, run_cmd(cmd, timeout=timeout, cwd=cwd))
 
@@ -210,26 +320,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "path": fp, "bytes": len(data)})
 
         elif path == "/ls":
-            fp = body.get("path") or "."
-            if not os.path.isdir(fp):
+            res = list_dir(body.get("path") or ".")
+            if res is None:
                 self._send(404, {"error": "no such dir"})
-                return
-            items = []
-            for name in sorted(os.listdir(fp))[:500]:
-                full = os.path.join(fp, name)
-                try:
-                    st = os.stat(full)
-                    items.append(
-                        {
-                            "name": name,
-                            "dir": os.path.isdir(full),
-                            "size": st.st_size,
-                            "mtime": int(st.st_mtime),
-                        }
-                    )
-                except OSError:
-                    continue
-            self._send(200, {"path": os.path.abspath(fp), "items": items})
+            else:
+                self._send(200, res)
 
         else:
             self._send(404, {"error": "not found"})
@@ -253,7 +348,13 @@ def main():
     SHELL = default_shell()
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
-    print("pcbridge agent listening on %s:%d exec=%s" % (args.host, args.port, ALLOW_EXEC))
+    print(
+        "pcbridge agent %s listening on %s:%d exec=%s"
+        % (VERSION, args.host, args.port, ALLOW_EXEC)
+    )
+    addrs = ", ".join("%s(%s)" % (a["ip"], a["kind"]) for a in local_addresses())
+    if addrs:
+        print("local addresses: %s" % addrs)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

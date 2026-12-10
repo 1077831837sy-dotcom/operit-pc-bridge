@@ -1,112 +1,135 @@
 # operit-pc-bridge
 
-让 AI 真正接进你自己电脑的一条最小通道，顺带把「换网络之后怎么还能找到这台电脑」这件事一起解决。
+让 AI 真正接进你自己的电脑，并且换网络、换 IP 之后还能找到它。
 
 ## 它解决什么
 
-现在大部分「AI 桌宠」其实只是桌面上放了一个聊天窗口，AI 并没有碰过你的电脑。
-
-这个仓库补的是中间那段：
+大部分「AI 桌宠」只是桌面上放了一个聊天窗口，AI 并没有碰过你的电脑。这个仓库补的是中间那段：
 
 - 电脑上跑一个常驻 agent，暴露一组本地接口（截屏、执行命令、读写文件、列目录）。
-- agent 只监听 `127.0.0.1`，不对外开端口。
-- 通过反向隧道把本地端口挂到中继上，Operit 侧通过设备 ID 找到它。
+- agent 默认只监听 `127.0.0.1`，不对外开端口。
+- 通过反向隧道把本地端口挂到中继上，Operit 侧用设备 ID 找它。
 - 设备 ID 不变，IP 变了也能找到。
 
-## 寻址怎么做的
+## 2.0 改了什么
 
-按可用性三级降级，能直连就直连，不行才走中继：
+1.0 只有一个入口：中继。中继挂了或者绕路慢，就没得选。2.0 把「怎么进去」变成一串候选：
 
-| 层级 | 场景 | 手段 |
-| --- | --- | --- |
-| 1 | 同一局域网 | mDNS / UDP 广播发现，拿到当前内网 IP 直连 |
-| 2 | 跨网、可打洞 | 双方各自连中继，中继交换地址，UDP 打洞后直连 |
-| 3 | 打洞失败 | 流量走中继转发，慢一点，但能通 |
+- **地址自报**：agent 的 `/info` 会返回自己的 IPv4 列表，并标好 `tailscale` / `lan` / `other`。
+- **候选链**：隧道脚本连上中继后把地址报给登记表；`/resolve/<device>` 返回 `candidates[]`，直连在前、中继兜底，并给出 `best`。
+- **多中继回退**：`RELAY_HOSTS` 支持逗号分隔多个中继，前一个连不上自动换下一个。
+- **心跳自愈**：默认 30 秒重登记一次，IP 变了登记表自己会更新。
+- **主动下线**：`POST /unregister` 让设备干净退出，不用等 TTL 过期。
 
-关键点不是「打通」，是**按设备找而不是按 IP 找**。IP 会变，设备 ID 不变。
+客户端只需要照 `candidates` 顺序试，第一个通的就是当前最优路径。
 
 ## 快速开始
 
-三步：电脑端起 agent、建反向隧道、中继登记。
 ### 1. 电脑端起 agent
 
-两个版本，功能一样，选一个跑：
-
-**Windows（推荐，不用装任何东西）**
+**Windows（不装任何东西，PowerShell 5.1 起）**
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File agent\agent.ps1 -Port 8765 -Token <你的设备令牌>
+powershell -NoProfile -ExecutionPolicy Bypass -File agent\agent.ps1 -Port 8765 -Token <设备令牌>
 ```
 
-**跨平台（需要 Python 3.8+，无第三方依赖）**
+**跨平台（Python 3.8+，无第三方依赖）**
 
 ```bash
-python3 agent/agent.py --port 8765 --token <你的设备令牌>
+python3 agent/agent.py --port 8765 --token <设备令牌>
 ```
 
+想走直连，把监听地址放开：
 
-默认只绑 `127.0.0.1`，加 `--no-exec` 可以关掉命令执行接口，只留截屏和文件读写。
+```powershell
+.\agent\agent.ps1 -Bind 0.0.0.0 -Port 8765 -Token <设备令牌>
+```
 
-可用接口：
+```bash
+python3 agent/agent.py --host 0.0.0.0 --port 8765 --token <设备令牌>
+```
+
+默认绑回环。加 `--no-exec`（PowerShell 为 `-NoExec`）可以关掉命令执行，只留截屏和文件读写。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/health` | 免鉴权，返回存活状态 |
-| GET | `/info` | 主机名、系统、当前用户、工作目录 |
+| GET | `/health` | 免鉴权，返回版本与 uptime |
+| GET | `/info` | 主机名、系统、用户、工作目录、本机地址列表 |
 | GET | `/screenshot` | 截全屏，返回 PNG（base64） |
-| POST | `/exec` | 执行命令，输出超过 1MB 截断 |
+| POST | `/exec` | 执行命令，timeout 夹在 1~600 秒，输出超 1MB 截断 |
 | GET | `/ls?path=` | 列目录 |
 | POST | `/read` | 读文件 |
 | POST | `/write` | 写文件 |
 
-除 `/health` 外都需要请求头 `X-Device-Token`。
+除 `/health` 外都要请求头 `X-Device-Token`。
 
-### 2. 建反向隧道
+### 2. 建反向隧道并自动登记
 
 Windows：
 
 ```powershell
-.\agent\tunnel.ps1 <中继地址> <远端端口>
+.\agent\tunnel.ps1 -Relay "root@1.2.3.4,root@5.6.7.8" -Port 9101 `
+  -RegistryToken <登记令牌> -AgentToken <设备令牌> -Device home-pc
 ```
 
 Linux / macOS：
 
 ```bash
-./agent/tunnel.sh <中继地址> <远端端口>
+RELAY_HOSTS=root@1.2.3.4,root@5.6.7.8 \
+REGISTRY_TOKEN=<登记令牌> PCBRIDGE_TOKEN=<设备令牌> \
+./agent/tunnel.sh "root@1.2.3.4,root@5.6.7.8" 9101
 ```
 
-脚本做的就是 `ssh -N -R 127.0.0.1:<远端端口>:127.0.0.1:8765 <中继地址>`，带保活参数，断了每 5 秒重连一次。
+脚本做的事：`ssh -N -R 127.0.0.1:<远端端口>:127.0.0.1:8765 <中继>` 带保活；连上后从本机 `/info` 取地址，ssh 到中继上本地 `curl` 登记，避免把登记端口暴露出去；每 30 秒一次心跳；断了 5 秒重连，换下一个中继。
 
-### 3. 中继登记
+### 3. 起登记表
 
 ```bash
 python3 relay/registry.py --port 8770 --token <登记令牌>
 ```
 
-电脑端的隧道脚本连上之后，把自己的设备 ID 和远端端口登记上去；Operit 侧查 `/resolve/<device>` 就知道这台机器现在在哪。
-
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/register` | 设备心跳登记（device / port / note） |
-| GET | `/resolve/<device>` | 查某台设备当前端口与在线状态 |
+| GET | `/health` | 版本、设备数、TTL |
+| POST | `/register` | 心跳登记 `device / port / agent_port / addresses[] / version / note` |
+| POST | `/unregister` | 主动下线 |
+| GET | `/resolve/<device>` | 返回候选链与在线状态 |
 | GET | `/devices` | 列出全部设备 |
 
-中继的接口都要请求头 `X-Registry-Token`。90 秒没有心跳就算离线，状态落在 `registry.json`。
+`/resolve` 返回长这样：
+
+```json
+{
+  "device": "home-pc",
+  "online": true,
+  "age": 3,
+  "version": "2.0.0",
+  "addresses": [{"ip": "100.73.99.22", "kind": "tailscale"}],
+  "candidates": [
+    {"url": "http://100.73.99.22:8765", "kind": "tailscale", "via": "direct"},
+    {"url": "http://1.2.3.4:9101", "kind": "relay", "via": "relay"}
+  ],
+  "best": "http://100.73.99.22:8765"
+}
+```
+
+中继接口都要 `X-Registry-Token`。90 秒没心跳算离线，状态落 `registry.json`。
 
 ## 安全模型
 
-- **不开公网**：agent 默认只监听回环地址，外面碰不到。
-- **令牌鉴权**：所有操作接口都要 `X-Device-Token`，令牌一次配对生成后长期使用。
-- **私钥不出电脑**：隧道用本机 SSH 私钥，中继只转发字节，不持有操作权。
-- **能力可裁剪**：`--no-exec` 直接关掉命令执行，只留截屏和文件接口。
+- **默认不开公网**：agent 绑回环，外面碰不到，只能经隧道。
+- **直连要自己清楚代价**：`-Bind 0.0.0.0` 等于把端口开在局域网上，靠 `X-Device-Token` 挡，别在不可信网络里这么跑。
+- **令牌鉴权**：操作接口要 `X-Device-Token`，登记表要 `X-Registry-Token`，两套分开。
+- **私钥不出电脑**：隧道用本机 SSH 私钥，中继只转发字节。
+- **能力可裁剪**：关掉命令执行后，即使令牌泄露也只是截屏和读写。
 
 ## 已知限制
 
-- 打洞依赖双方网络允许 UDP 出站，对称 NAT 下会退到中继。
 - 中继转发是纯字节搬运，不做加密；跨公网部署请自带 TLS 或 SSH 隧道。
-- 截屏在无图形会话的环境（纯 SSH 登录、无桌面）下会失败，这是系统限制不是 bug。
-- Windows 上建议注册成计划任务开机自启；macOS 需要在系统设置里授权「辅助功能」和「屏幕录制」。
-- 目前只实现「反向隧道 + 登记表」这条最稳的路，mDNS 广播和 UDP 打洞还在路上。
+- 直连候选只有 agent 真的绑到那个网卡上才通，绑回环时客户端会退到中继。
+- 截屏在无图形会话的环境（纯 SSH、无桌面）下会失败，这是系统限制。
+- Windows 建议注册成计划任务开机自启；macOS 需要授权「辅助功能」和「屏幕录制」。
+- mDNS 广播与 UDP 打洞还没做，2.0 走的是「地址自报 + 候选链 + 中继兜底」这条最稳的路。
 
 ## 许可证
 

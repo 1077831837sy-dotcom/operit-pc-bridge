@@ -6,10 +6,28 @@
 param(
     [int]$Port = 8765,
     [string]$Token = "",
+    [string]$Bind = "127.0.0.1",
     [switch]$NoExec
 )
 
 $ErrorActionPreference = "Continue"
+$Version = "2.0.0"
+$StartTime = Get-Date
+
+function Get-LocalAddresses {
+    $out = @()
+    try {
+        foreach ($a in Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop) {
+            $ip = $a.IPAddress
+            if ($ip -like "127.*") { continue }
+            $kind = "other"
+            if ($ip -like "100.*") { $kind = "tailscale" }
+            elseif ($ip -like "192.168.*" -or $ip -like "10.*" -or $ip -match '^172\.(1[6-9]|2[0-9]|3[01])\.') { $kind = "lan" }
+            $out += @{ ip = $ip; kind = $kind }
+        }
+    } catch { }
+    return @($out | Sort-Object { if ($_.kind -eq "tailscale") { 0 } elseif ($_.kind -eq "lan") { 1 } else { 2 } })
+}
 
 function Get-Screenshot {
     Add-Type -AssemblyName System.Windows.Forms
@@ -39,12 +57,12 @@ function Send-Resp {
 
 function Json { param($Obj) return ($Obj | ConvertTo-Json -Depth 6 -Compress) }
 
-$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
+$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Parse($Bind), $Port)
 try { $listener.Start() } catch {
-    Write-Host "FATAL: cannot bind 127.0.0.1:$Port - $_"
+    Write-Host "FATAL: cannot bind ${Bind}:$Port - $_"
     exit 1
 }
-Write-Host "pcbridge agent listening on 127.0.0.1:$Port (exec=$(-not $NoExec))"
+Write-Host "pcbridge agent $Version listening on ${Bind}:$Port (exec=$(-not $NoExec))"
 
 while ($true) {
     try {
@@ -116,7 +134,7 @@ while ($true) {
         }
 
         if ($path -eq "/health") {
-            Send-Resp $stream (Json @{ ok = $true; agent = "pcbridge-ps"; exec = (-not $NoExec) })
+            Send-Resp $stream (Json @{ ok = $true; agent = "pcbridge-ps"; version = $Version; exec = (-not $NoExec); uptime = [int]((Get-Date) - $StartTime).TotalSeconds })
             $client.Close(); continue
         }
         if (-not [string]::IsNullOrEmpty($Token) -and $headers["x-device-token"] -ne $Token) {
@@ -132,8 +150,10 @@ while ($true) {
                     release  = [System.Environment]::OSVersion.VersionString
                     machine  = $env:PROCESSOR_ARCHITECTURE
                     user     = $env:USERNAME
-                    cwd      = (Get-Location).Path
-                    pid      = $PID
+                    cwd       = (Get-Location).Path
+                    pid       = $PID
+                    version   = $Version
+                    addresses = (Get-LocalAddresses)
                 })
             }
             "/screenshot" {
