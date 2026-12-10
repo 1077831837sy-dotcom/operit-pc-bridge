@@ -14,6 +14,7 @@ import json
 import os
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_TIMEOUT = 8
@@ -138,8 +139,7 @@ class PCBridge(object):
         return self.request("POST", "/exec", body)
 
     def ls(self, path="."):
-        from urllib.parse import quote
-        return self.request("GET", "/ls?path=" + quote(path))
+        return self.request("GET", "/ls?path=" + urllib.parse.quote(path))
 
     def read(self, path):
         return self.request("POST", "/read", {"path": path})

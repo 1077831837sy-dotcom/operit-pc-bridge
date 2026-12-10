@@ -142,8 +142,7 @@ class SdkTest(unittest.TestCase):
         dead = free_port()
         self.register("sdk-fb", addresses=[
             {"ip": "127.0.0.1", "kind": "other"},
-            {"ip": "127.0.0.1", "kind": "lan"},
-        ][:1], agent_port=dead)
+        ], agent_port=dead)
         # 第一个候选（agent_port=死端口）不通，改走 relay 候选前先看 candidates 顺序
         pc = self.client("sdk-fb")
         urls = pc.candidates()
